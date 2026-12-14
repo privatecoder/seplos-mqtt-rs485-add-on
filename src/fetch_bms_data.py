@@ -92,7 +92,6 @@ class HealthHandler(BaseHTTPRequestHandler):
         healthy = (
             mqtt_connected
             and _mqtt_loop_running()
-            and _serial_is_open()
             and (now - last_bms_update_ts) < max_age
         )
 
@@ -666,7 +665,7 @@ class SeplosBatteryPack:
         
         if not app_state.serial_instance:
             logger.error("Serial instance not initialized")
-            return None, False
+            return None
 
         command = self.encode_cmd(address=self.pack_address, cid2=cid2)
         logger.debug("Pack%s:%s_command: %s", self.pack_address, frame_label, command)
@@ -726,7 +725,7 @@ class SeplosBatteryPack:
 
         if not app_state.serial_instance:
             logger.error("Serial instance not initialized")
-            return None
+            return None, False
 
         battery_pack_data = {
             "telemetry": {},
@@ -825,8 +824,19 @@ def initialize_serial() -> serial.Serial:
             timeout=0.5
         )
     except SerialException as e:
+        # Let the main loop retry: the adapter may be gone only for a moment.
         logger.error("Serial initialization failed: %s", e)
-        sys.exit(1)
+        raise
+
+
+def _close_serial() -> None:
+    """Close the serial port if open and forget the instance."""
+    try:
+        if _serial_is_open():
+            app_state.serial_instance.close()
+    except Exception as e:
+        logger.debug("Serial close failed: %s", e)
+    app_state.serial_instance = None
 
 
 def main():
@@ -885,7 +895,8 @@ def main():
         while True:
             try:
 
-                # Initialize Serial
+                # Initialize Serial (drop any port left open by a failed cycle)
+                _close_serial()
                 app_state.serial_instance = initialize_serial()
 
                 current_pack = app_state.battery_packs[pack_index]
@@ -934,7 +945,7 @@ def main():
                 # Mandatory delay between each request or there will be corrupt data
                 time.sleep(1)
 
-                app_state.serial_instance.close()
+                _close_serial()
 
                 # Move to next pack
                 pack_index += 1
@@ -949,6 +960,7 @@ def main():
 
             except Exception as e:
                 logger.error("Error in main loop: %s", e)
+                _close_serial()
                 time.sleep(10)
 
     except KeyboardInterrupt:
